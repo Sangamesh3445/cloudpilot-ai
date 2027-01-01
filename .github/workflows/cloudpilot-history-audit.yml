@@ -1,0 +1,65 @@
+name: Audit revoked ORS key in Git history (read only)
+on:
+  push:
+    branches: [security/fleet-access-control]
+    paths: [.github/workflows/cloudpilot-history-audit.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'Sangamesh3445/cloudpilot-ai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Audit all reachable Git blobs without printing credentials
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, re, subprocess
+          from collections import defaultdict
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          refs = git('for-each-ref','--format=%(refname) %(objectname)','refs/remotes/origin','refs/tags').decode().splitlines()
+          print('Remote refs and tag:')
+          for ref in refs:
+              print(ref)
+          commits = git('rev-list','--all').decode().splitlines()
+          blobs = defaultdict(lambda: {'paths':set(),'commits':set()})
+          for commit in commits:
+              for entry in git('ls-tree','-rz',commit).split(b'\0'):
+                  if not entry:
+                      continue
+                  meta,path=entry.split(b'\t',1)
+                  mode,kind,oid=meta.split()
+                  if kind==b'blob':
+                      record=blobs[oid.decode()]
+                      record['paths'].add(path.decode('utf-8','replace'))
+                      record['commits'].add(commit)
+          matches=defaultdict(lambda: {'paths':set(),'commits':set(),'blobs':set()})
+          for oid,record in blobs.items():
+              data=git('cat-file','blob',oid)
+              for candidate in re.findall(rb'eyJvcmciOi[A-Za-z0-9_+/=-]{35,}',data):
+                  try:
+                      claims=json.loads(base64.b64decode(candidate+b'='*((-len(candidate))%4)))
+                  except Exception:
+                      continue
+                  if not isinstance(claims,dict) or not {'org','id','h'} <= claims.keys():
+                      continue
+                  fingerprint=hashlib.sha256(candidate).hexdigest()
+                  entry=matches[fingerprint]
+                  entry['paths'].update(record['paths'])
+                  entry['commits'].update(record['commits'])
+                  entry['blobs'].add(oid)
+          print('Commits scanned:',len(commits),'unique blobs scanned:',len(blobs))
+          print('Distinct matching ORS key fingerprints:',len(matches))
+          for fingerprint,record in sorted(matches.items()):
+              print('SHA256 fingerprint:',fingerprint)
+              print('Affected commits:',len(record['commits']),'blobs:',len(record['blobs']))
+              print('Affected paths:',json.dumps(sorted(record['paths'])))
+              print('Affected commit IDs:', ' '.join(sorted(record['commits'])))
+          print('No credential values printed.')
+          PY
