@@ -2,6 +2,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, viewsets
 from rest_framework.permissions import IsAuthenticated
 
+from core.ownership import owned_vehicles
 from .models import Vehicle
 from .serializers import VehicleSerializer
 
@@ -11,14 +12,7 @@ class VehicleViewSet(viewsets.ModelViewSet):
     API endpoint for managing vehicles.
     """
 
-    queryset = (
-        Vehicle.objects.select_related(
-            "fleet",
-            "assigned_driver",
-        )
-        .all()
-        .order_by("vehicle_number")
-    )
+    queryset = Vehicle.objects.none()
 
     serializer_class = VehicleSerializer
     permission_classes = [IsAuthenticated]
@@ -51,3 +45,9 @@ class VehicleViewSet(viewsets.ModelViewSet):
     ordering = [
         "vehicle_number",
     ]
+
+    def get_queryset(self):
+        return owned_vehicles(self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)

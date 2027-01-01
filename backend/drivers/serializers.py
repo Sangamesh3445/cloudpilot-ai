@@ -9,7 +9,11 @@ class DriverSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Driver
-        fields = "__all__"
+        fields = [
+            "id", "first_name", "last_name", "email", "phone",
+            "license_number", "license_expiry", "status",
+            "created_at", "updated_at",
+        ]
 
         read_only_fields = (
             "id",

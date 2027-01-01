@@ -1,10 +1,8 @@
 from django.db.models import Avg, Sum
 
-from drivers.models import Driver
-from vehicles.models import Vehicle
-from trips.models import Trip
+from core.ownership import owned_drivers, owned_fleets, owned_trips, owned_vehicles
+
 from services.insight_service import InsightService
-from fleets.models import Fleet
 from services.performance_service import PerformanceService
 
 from services.alert_service import AlertService
@@ -13,19 +11,23 @@ from services.alert_service import AlertService
 class DashboardService:
 
     @staticmethod
-    def get_dashboard_data():
+    def get_dashboard_data(user):
+        drivers = owned_drivers(user)
+        vehicles = owned_vehicles(user)
+        trips = owned_trips(user)
+        fleets = owned_fleets(user)
 
         # --------------------------------------------------
         # Driver Statistics
         # --------------------------------------------------
 
-        total_drivers = Driver.objects.count()
+        total_drivers = drivers.count()
 
-        available_drivers = Driver.objects.filter(
+        available_drivers = drivers.filter(
             status="AVAILABLE"
         ).count()
 
-        driving_drivers = Driver.objects.filter(
+        driving_drivers = drivers.filter(
             status="DRIVING"
         ).count()
 
@@ -33,13 +35,13 @@ class DashboardService:
         # Vehicle Statistics
         # --------------------------------------------------
 
-        total_vehicles = Vehicle.objects.count()
+        total_vehicles = vehicles.count()
 
-        available_vehicles = Vehicle.objects.filter(
+        available_vehicles = vehicles.filter(
             status="AVAILABLE"
         ).count()
 
-        on_trip_vehicles = Vehicle.objects.filter(
+        on_trip_vehicles = vehicles.filter(
             status="ON_TRIP"
         ).count()
 
@@ -47,29 +49,29 @@ class DashboardService:
         # Trip Statistics
         # --------------------------------------------------
 
-        total_trips = Trip.objects.count()
+        total_trips = trips.count()
 
-        planned_trips = Trip.objects.filter(
+        planned_trips = trips.filter(
             status="PLANNED"
         ).count()
 
-        assigned_trips = Trip.objects.filter(
+        assigned_trips = trips.filter(
             status="ASSIGNED"
         ).count()
 
-        started_trips = Trip.objects.filter(
+        started_trips = trips.filter(
             status="STARTED"
         ).count()
 
-        on_route_trips = Trip.objects.filter(
+        on_route_trips = trips.filter(
             status="ON_ROUTE"
         ).count()
 
-        completed_trips = Trip.objects.filter(
+        completed_trips = trips.filter(
             status="COMPLETED"
         ).count()
 
-        cancelled_trips = Trip.objects.filter(
+        cancelled_trips = trips.filter(
             status="CANCELLED"
         ).count()
 
@@ -77,26 +79,26 @@ class DashboardService:
         # Fleet Statistics
         # --------------------------------------------------
 
-        total_fleets = Fleet.objects.count()
+        total_fleets = fleets.count()
 
-        active_fleets = Fleet.objects.filter(
+        active_fleets = fleets.filter(
             status="ACTIVE"
         ).count()
         fleet_list = []
 
-        for fleet in Fleet.objects.all():
+        for fleet in fleets.all():
             fleet_list.append({
                 "id": str(fleet.id),
                 "fleet_name": fleet.fleet_name,
                 "status": fleet.status,
-                "vehicle_count": fleet.vehicles.count(),
+                "vehicle_count": vehicles.filter(fleet=fleet).count(),
             })
 
         # --------------------------------------------------
         # Trip Analytics
         # --------------------------------------------------
 
-        trip_stats = Trip.objects.aggregate(
+        trip_stats = trips.aggregate(
             average_distance=Avg("distance_km"),
             average_duration=Avg("duration_hr"),
             total_distance=Sum("distance_km"),
@@ -149,7 +151,7 @@ class DashboardService:
         # --------------------------------------------------
 
         recent_trips = list(
-            Trip.objects.order_by("-created_at").values(
+            trips.order_by("-created_at").values(
                 "id",
                 "current_location",
                 "dropoff_location",
@@ -164,14 +166,14 @@ class DashboardService:
         # Alerts
         # --------------------------------------------------
 
-        license_alerts = AlertService.get_license_expiry_alerts()
+        license_alerts = AlertService.get_license_expiry_alerts(drivers)
 
         # --------------------------------------------------
         # Dashboard Response
         # --------------------------------------------------
         
-        ai_insights = InsightService.generate_insights()
-        top_performers = PerformanceService.get_top_performers()
+        ai_insights = InsightService.generate_insights(drivers, vehicles, trips)
+        top_performers = PerformanceService.get_top_performers(drivers, vehicles, trips)
         return {
             "drivers": {
                 "total": total_drivers,

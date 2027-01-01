@@ -8,6 +8,7 @@ class FleetAdmin(admin.ModelAdmin):
     list_display = (
         "fleet_name",
         "fleet_code",
+        "owner",
         "manager_name",
         "status",
         "created_at",
@@ -42,6 +43,7 @@ class FleetAdmin(admin.ModelAdmin):
                     "id",
                     "fleet_name",
                     "fleet_code",
+                    "owner",
                     "description",
                     "manager_name",
                     "status",

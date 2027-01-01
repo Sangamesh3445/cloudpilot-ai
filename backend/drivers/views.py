@@ -2,6 +2,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, viewsets
 from rest_framework.permissions import IsAuthenticated
 
+from core.ownership import owned_drivers
 from .models import Driver
 from .serializers import DriverSerializer
 
@@ -11,10 +12,7 @@ class DriverViewSet(viewsets.ModelViewSet):
     API endpoint for managing drivers.
     """
 
-    queryset = (
-        Driver.objects.all()
-        .order_by("first_name")
-    )
+    queryset = Driver.objects.none()
 
     serializer_class = DriverSerializer
 
@@ -36,7 +34,7 @@ class DriverViewSet(viewsets.ModelViewSet):
         "first_name",
         "last_name",
         "license_number",
-        "phone_number",
+        "phone",
     ]
 
     ordering_fields = [
@@ -48,3 +46,9 @@ class DriverViewSet(viewsets.ModelViewSet):
     ordering = [
         "first_name",
     ]
+
+    def get_queryset(self):
+        return owned_drivers(self.request.user)
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)

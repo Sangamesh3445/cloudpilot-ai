@@ -2,19 +2,18 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from drivers.models import Driver
 
 
 class AlertService:
 
     @staticmethod
-    def get_license_expiry_alerts(days=30):
+    def get_license_expiry_alerts(drivers, days=30):
 
         today = timezone.now().date()
 
         expiry_limit = today + timedelta(days=days)
 
-        drivers = Driver.objects.filter(
+        drivers = drivers.filter(
             license_expiry__lte=expiry_limit
         ).order_by("license_expiry")
 

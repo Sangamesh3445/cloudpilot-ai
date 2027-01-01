@@ -1,3 +1,4 @@
+from core.ownership import owned_fleets, owned_drivers
 from datetime import date
 
 from rest_framework import serializers
@@ -46,6 +47,14 @@ class VehicleSerializer(serializers.ModelSerializer):
         source="fleet",
         read_only=True,
     )
+
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        fields["fleet"].queryset = owned_fleets(user)
+        fields["assigned_driver"].queryset = owned_drivers(user)
+        return fields
 
     class Meta:
 

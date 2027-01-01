@@ -1,24 +1,22 @@
 from django.db.models import Count, Q
 
-from drivers.models import Driver
-from vehicles.models import Vehicle
 
 
 class PerformanceService:
 
     @staticmethod
-    def get_top_performers():
+    def get_top_performers(drivers, vehicles, trips):
 
         # ----------------------------------------
         # Top Driver
         # ----------------------------------------
 
         top_driver = (
-            Driver.objects
+            drivers
             .annotate(
                 completed_trips=Count(
                     "trips",
-                    filter=Q(trips__status="COMPLETED")
+                    filter=Q(trips__status="COMPLETED", trips__in=trips)
                 )
             )
             .order_by("-completed_trips")
@@ -30,11 +28,11 @@ class PerformanceService:
         # ----------------------------------------
 
         top_vehicle = (
-            Vehicle.objects
+            vehicles
             .annotate(
                 completed_trips=Count(
                     "trips",
-                    filter=Q(trips__status="COMPLETED")
+                    filter=Q(trips__status="COMPLETED", trips__in=trips)
                 )
             )
             .order_by("-completed_trips")

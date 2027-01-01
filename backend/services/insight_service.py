@@ -1,32 +1,29 @@
-from drivers.models import Driver
-from vehicles.models import Vehicle
-from trips.models import Trip
 
 
 class InsightService:
 
     @staticmethod
-    def generate_insights():
+    def generate_insights(drivers, vehicles, trips):
 
         insights = []
 
-        total_drivers = Driver.objects.count()
+        total_drivers = drivers.count()
 
-        driving_drivers = Driver.objects.filter(
+        driving_drivers = drivers.filter(
             status="DRIVING"
         ).count()
 
-        total_vehicles = Vehicle.objects.count()
+        total_vehicles = vehicles.count()
 
-        on_trip_vehicles = Vehicle.objects.filter(
+        on_trip_vehicles = vehicles.filter(
             status="ON_TRIP"
         ).count()
 
-        planned_trips = Trip.objects.filter(
+        planned_trips = trips.filter(
             status="PLANNED"
         ).count()
 
-        completed_trips = Trip.objects.filter(
+        completed_trips = trips.filter(
             status="COMPLETED"
         ).count()
 

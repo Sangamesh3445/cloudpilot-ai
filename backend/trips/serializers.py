@@ -1,3 +1,4 @@
+from core.ownership import owned_fleets, owned_vehicles, owned_drivers
 from rest_framework import serializers
 
 from .models import Trip
@@ -70,6 +71,15 @@ class TripSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        fields["fleet"].queryset = owned_fleets(user)
+        fields["vehicle"].queryset = owned_vehicles(user)
+        fields["driver"].queryset = owned_drivers(user)
+        return fields
+
     class Meta:
 
         model = Trip
@@ -101,6 +111,13 @@ class TripSerializer(serializers.ModelSerializer):
             "vehicle_details",
             "driver_details",
         )
+
+    def validate(self, attrs):
+        fleet = attrs.get("fleet", getattr(self.instance, "fleet", None))
+        vehicle = attrs.get("vehicle", getattr(self.instance, "vehicle", None))
+        if vehicle and vehicle.fleet_id and fleet and vehicle.fleet_id != fleet.pk:
+            raise serializers.ValidationError({"vehicle": "Vehicle belongs to another fleet."})
+        return attrs
 
     def create(self, validated_data):
         return TripService.create_trip(validated_data)

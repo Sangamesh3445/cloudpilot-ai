@@ -1,3 +1,4 @@
+from django.conf import settings
 import uuid
 
 from django.db import models
@@ -37,6 +38,15 @@ class Fleet(models.Model):
         max_length=20,
         choices=Status.choices,
         default=Status.ACTIVE
+    )
+
+    # Legacy records remain unowned until a trusted administrator assigns them.
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="owned_fleets",
+        null=True,
+        blank=True,
     )
 
     created_at = models.DateTimeField(
