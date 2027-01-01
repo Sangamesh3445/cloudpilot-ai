@@ -1,0 +1,193 @@
+name: Remove revoked ORS key from approved Git refs
+on:
+  push:
+    branches: [security/fleet-access-control]
+    paths: [.github/workflows/cloudpilot-history-rewrite.yml]
+permissions:
+  contents: write
+jobs:
+  rewrite:
+    if: github.repository == 'Sangamesh3445/cloudpilot-ai'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Install hash-pinned Git history tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/cloudpilot-filter"
+          printf '%s\n' 'git-filter-repo==2.47.0 --hash=sha256:2cd04929b9024e83e65db571cbe36aec65ead0cb5f9ec5abe42158654af5ad83' > "$RUNNER_TEMP/cloudpilot-requirements.txt"
+          "$RUNNER_TEMP/cloudpilot-filter/bin/pip" install --require-hashes --only-binary=:all: --no-deps -r "$RUNNER_TEMP/cloudpilot-requirements.txt"
+          echo "$RUNNER_TEMP/cloudpilot-filter/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Rewrite only audited key and atomically update approved refs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          
+          REPO = "Sangamesh3445/cloudpilot-ai"
+          MAIN = "refs/heads/main"
+          REVIEW = "refs/heads/security/fleet-access-control"
+          TAG = "refs/tags/v1.0.0"
+          REFS = [MAIN, REVIEW, TAG]
+          EXPECTED_MAIN = "3f4366080f31a3e3eca66915d6500428492b49f8"
+          EXPECTED_REVIEW_PARENT = "155289a1c7b8d10ffcefb64d11de7cfa01bd7367"
+          EXPECTED_TAG = "c7ac5c85f6ded70fd2e02aa341916856d51f1598"
+          EXPECTED_HASH = "359e6f808b46ee68fa2d07429d48ec37531ca8777d4b3d0b812edefcf6db5a47"
+          EXPECTED_PATH = b"backend/trips/views.py"
+          EXPECTED_COUNT = 4
+          WORKFLOW = b".github/workflows/cloudpilot-history-rewrite.yml"
+          REPLACEMENT = b"REVOKED_ORS_API_KEY"
+          TOKEN_PATTERN = re.compile(rb"eyJvcmciOi[A-Za-z0-9_+/=-]{35,}")
+          
+          def git(*args, data=None):
+              return subprocess.check_output(["git", *args], input=data)
+          
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          
+          def oid(ref):
+              return git("rev-parse", ref).decode().strip()
+          
+          def remote_refs():
+              lines = git("ls-remote", "--heads", "--tags", "origin").decode().splitlines()
+              return {ref: sha for sha, ref in (line.split("\t", 1) for line in lines)
+                      if not ref.endswith("^{}")}
+          
+          def tree(commit):
+              result = {}
+              for entry in git("ls-tree", "-rz", commit).split(b"\0"):
+                  if entry:
+                      header, path = entry.split(b"\t", 1)
+                      mode, kind, obj = header.split()
+                      result[path] = (mode, kind, obj)
+              return result
+          
+          def commit_info(commit):
+              raw = git("cat-file", "commit", commit)
+              headers, message = raw.split(b"\n\n", 1)
+              fields = {}
+              parents = []
+              signed = False
+              for line in headers.splitlines():
+                  if line.startswith(b"parent "):
+                      parents.append(line.split(b" ", 1)[1].decode())
+                  elif line.startswith((b"author ", b"committer ", b"encoding ")):
+                      name, value = line.split(b" ", 1)
+                      fields[name] = value
+                  elif line.startswith((b"gpgsig ", b"gpgsig-sha256 ")):
+                      signed = True
+              return parents, fields, message, signed
+          
+          require(os.environ.get("GITHUB_REPOSITORY") == REPO, "Repository guard failed.")
+          require(os.environ.get("GITHUB_REF") == REVIEW, "Review-branch guard failed.")
+          trigger = os.environ["GITHUB_SHA"]
+          require(oid("HEAD") == trigger, "Trigger commit does not match checkout.")
+          require(oid("HEAD^") == EXPECTED_REVIEW_PARENT, "Review branch changed before the workflow.")
+          require(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").strip() == WORKFLOW,
+                  "Trigger commit changes more than the temporary workflow.")
+          require(oid("refs/remotes/origin/main") == EXPECTED_MAIN, "Main moved.")
+          require(oid("refs/remotes/origin/security/fleet-access-control") == trigger, "Review branch moved.")
+          require(oid(TAG) == EXPECTED_TAG, "Release tag moved.")
+          expected_remote = {MAIN: EXPECTED_MAIN, REVIEW: trigger, TAG: EXPECTED_TAG}
+          require(remote_refs() == expected_remote, "Remote refs differ from the approved inventory.")
+          git("update-ref", MAIN, EXPECTED_MAIN)
+          git("update-ref", REVIEW, trigger)
+          old_tip_trees = {ref: oid(ref + "^{tree}") for ref in REFS}
+          old_tag = git("cat-file", "tag", TAG)
+          require(b"-----BEGIN PGP SIGNATURE-----" not in old_tag and b"-----BEGIN SSH SIGNATURE-----" not in old_tag,
+                  "Signed release tag requires separate review; no changes pushed.")
+          
+          old_commits = git("rev-list", *REFS).decode().splitlines()
+          old_trees = {commit: tree(commit) for commit in old_commits}
+          old_info = {commit: commit_info(commit) for commit in old_commits}
+          blob_ids = {entry[2] for t in old_trees.values() for entry in t.values() if entry[1] == b"blob"}
+          
+          def matches(data):
+              found = set()
+              for candidate in TOKEN_PATTERN.findall(data):
+                  if hashlib.sha256(candidate).hexdigest() != EXPECTED_HASH:
+                      continue
+                  claims = json.loads(base64.b64decode(candidate + b"=" * ((-len(candidate)) % 4)))
+                  require(isinstance(claims, dict) and {"org", "id", "h"} <= claims.keys(), "Credential format mismatch.")
+                  found.add(candidate)
+              return found
+          
+          matching_blobs = {}
+          for blob in blob_ids:
+              data = git("cat-file", "blob", blob.decode())
+              found = matches(data)
+              if found:
+                  matching_blobs[blob] = found
+          require(len(matching_blobs) == 1, "Expected exactly one affected blob; stop.")
+          old_blob, tokens = next(iter(matching_blobs.items()))
+          require(len(tokens) == 1, "Expected one fingerprint match; stop.")
+          token = next(iter(tokens))
+          affected = [(c, p) for c, t in old_trees.items() for p, entry in t.items() if entry[2] == old_blob]
+          require(len(affected) == EXPECTED_COUNT and all(p == EXPECTED_PATH for _, p in affected),
+                  "Historical exposure differs from the read-only audit; stop.")
+          old_data = git("cat-file", "blob", old_blob.decode())
+          new_data = old_data.replace(token, REPLACEMENT)
+          new_blob = git("hash-object", "--stdin", data=new_data).strip()
+          require(old_blob != new_blob and token not in new_data, "Replacement verification failed.")
+          print(f"Preflight: {len(old_commits)} commits; {len(blob_ids)} blobs; exactly {len(affected)} affected historical file entries.", flush=True)
+          
+          with tempfile.NamedTemporaryFile(prefix="cloudpilot-replace-", dir=os.environ.get("RUNNER_TEMP"), delete=True) as f:
+              f.write(token + b"==>" + REPLACEMENT + b"\n")
+              f.flush()
+              subprocess.run(["git", "filter-repo", "--force", "--replace-text", f.name,
+                              "--preserve-commit-hashes", "--preserve-commit-encoding",
+                              "--prune-empty", "never", "--prune-degenerate", "never",
+                              "--refs", *REFS], check=True)
+          # Replacement file is deleted immediately and its contents are never printed.
+          del token, tokens, old_data, new_data, matching_blobs
+          
+          map_path = Path(git("rev-parse", "--git-dir").decode().strip()) / "filter-repo" / "commit-map"
+          mapping = dict(line.split() for line in map_path.read_text().splitlines()[1:])
+          new_commits = set(git("rev-list", *REFS).decode().splitlines())
+          require(set(old_commits) <= mapping.keys(), "Missing commit mapping.")
+          require({mapping[c] for c in old_commits} == new_commits and len(new_commits) == len(old_commits),
+                  "Commit count or mapping does not match.")
+          for old_commit in old_commits:
+              new_commit = mapping[old_commit]
+              expected_tree = {path: (mode, kind, new_blob if obj == old_blob else obj)
+                               for path, (mode, kind, obj) in old_trees[old_commit].items()}
+              require(tree(new_commit) == expected_tree, "An unrelated historical file changed; no push.")
+              old_parents, old_fields, old_message, _ = old_info[old_commit]
+              new_parents, new_fields, new_message, _ = commit_info(new_commit)
+              require(new_parents == [mapping[p] for p in old_parents], "Parent topology changed.")
+              require(new_fields == old_fields and new_message == old_message, "Commit metadata or message changed.")
+          for ref in REFS:
+              require(oid(ref + "^{tree}") == old_tip_trees[ref], "A current tip tree changed unexpectedly.")
+          new_tag = git("cat-file", "tag", TAG)
+          require(old_tag.split(b"\n", 1)[1] == new_tag.split(b"\n", 1)[1], "Annotated release tag metadata changed.")
+          new_blobs = {entry[2] for c in new_commits for entry in tree(c).values() if entry[1] == b"blob"}
+          require(not any(matches(git("cat-file", "blob", obj.decode())) for obj in new_blobs),
+                  "Revoked credential is still reachable in rewritten refs.")
+          require(remote_refs() == expected_remote, "Remote refs changed during verification; no push.")
+          print("Verified: exactly the intended historical blob changed; all commit trees, parents, messages, tip trees and tag metadata preserved.", flush=True)
+          print("Existing commit signatures may be invalidated by rewritten commit IDs.", flush=True)
+          print("Verified zero matching credential fingerprints in rewritten refs.", flush=True)
+          new_remote = {ref: oid(ref) for ref in REFS}
+          subprocess.run(["git", "push", "--atomic",
+                          *[f"--force-with-lease={ref}:{expected_remote[ref]}" for ref in REFS],
+                          "origin", *[f"{ref}:{ref}" for ref in REFS]], check=True)
+          require(remote_refs() == new_remote, "Post-push ref verification failed.")
+          print("Verified remote refs after atomic guarded push:", flush=True)
+          for ref in REFS:
+              print(f"{ref} {new_remote[ref]}", flush=True)
+          print("All approved remote refs match locally audited rewritten history; no credential values printed.", flush=True)
+          PYTHON
